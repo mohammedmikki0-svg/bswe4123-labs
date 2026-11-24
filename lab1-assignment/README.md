@@ -8,14 +8,16 @@ The `monitor.py` file checks ports 8001, 8002, and 8003 every 2 seconds. If a se
 
 ## Running the program
 
-Install the packages from the repository folder:
+From the main `bswe4123-labs` folder, install the packages and then open the assignment folder:
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 cd lab1-assignment
 ```
 
-Open four terminals in the `lab1-assignment` folder. Run the services in the first three terminals:
+Open four terminals and make sure each one is in this `lab1-assignment` folder before running the commands below.
+
+Run the services in the first three terminals:
 
 ```bash
 uvicorn service:app --port 8001
