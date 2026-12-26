@@ -70,6 +70,7 @@ python .\lab6-assignment\consumers\worker.py notifier
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path .\lab6-assignment).Path
+$env:WORKER_ID="notifier-2"
 python .\lab6-assignment\consumers\worker.py notifier
 ```
 
