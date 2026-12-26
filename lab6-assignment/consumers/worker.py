@@ -25,7 +25,7 @@ def init_db():
             recipient TEXT, subject TEXT, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
 
-def already_processed(worker, message_id):
+def already_processed(worker_id, message_id):
     with sqlite3.connect(DB_PATH) as db:
         return db.execute("SELECT 1 FROM processed WHERE worker=? AND message_id=?",
                           (worker, message_id)).fetchone() is not None
@@ -37,7 +37,7 @@ def mark_processed(worker, message_id):
                    (worker, message_id))
 
 
-def notifier_effect(event):
+def notifier_effect(event, worker_id):
     data = event["data"]
     # A single SQLite transaction makes outbox insertion and deduplication atomic.
     with sqlite3.connect(DB_PATH) as db:
@@ -46,8 +46,8 @@ def notifier_effect(event):
                     f"Exam scheduled: {data['exam_id']}",
                     f"{data['course_code']} on {data['day']} at {data['start_hour']}:00 "
                     f"in room {data['room']['id']}"))
-        db.execute("INSERT OR IGNORE INTO processed(worker,message_id) VALUES('notifier',?)",
-                   (event["message_id"],))
+        db.execute("INSERT OR IGNORE INTO processed(worker,message_id) VALUES(?,?)",
+                   (worker_id, event["message_id"]))
 
 
 def timetable_effect(event):
@@ -73,11 +73,12 @@ def timetable_effect(event):
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
-    mark_processed("timetable", event["message_id"])
+    mark_processed(worker_id, event["message_id"])
 
 
 def run(worker):
     init_db()
+    worker_id = os.getenv('WORKER_ID', worker)
     conn = connection()
     ch = conn.channel()
     declare_topology(ch)
@@ -101,7 +102,7 @@ def run(worker):
 
         if already_processed(worker, message_id):
             channel.basic_ack(method.delivery_tag)
-            print(f"{worker}: duplicate ignored {message_id}", flush=True)
+            print(f"{worker_id}: duplicate ignored {message_id}", flush=True)
             return
 
         try:
@@ -109,11 +110,11 @@ def run(worker):
                 # Controlled failure injection for the required 30% experiment.
                 if random.random() < float(os.getenv("NOTIFIER_FAIL_RATE", "0")):
                     raise RuntimeError("injected notifier failure")
-                notifier_effect(event)
+                notifier_effect(event, worker_id)
             else:
                 timetable_effect(event)
             channel.basic_ack(method.delivery_tag)
-            print(f"{worker}: processed {message_id}", flush=True)
+            print(f"{worker_id}: processed {message_id}", flush=True)
         except Exception as exc:
             headers = properties.headers or {}
             attempt = int(headers.get("x-lab-retry", 0)) + 1
@@ -122,14 +123,14 @@ def run(worker):
                     pika.BasicProperties(delivery_mode=2, content_type="application/json",
                                          headers={"reason": str(exc), "x-lab-retry": attempt}))
                 channel.basic_ack(method.delivery_tag)
-                print(f"{worker}: sent to DLQ {message_id}", flush=True)
+                print(f"{worker_id}: sent to DLQ {message_id}", flush=True)
             else:
                 # Publish to a worker-specific TTL queue, then ACK original only after publish.
                 channel.basic_publish(RETRY_EXCHANGE, f"{worker}.retry", body,
                     pika.BasicProperties(delivery_mode=2, content_type="application/json",
                                          headers={"x-lab-retry": attempt, "last-error": str(exc)}))
                 channel.basic_ack(method.delivery_tag)
-                print(f"{worker}: retry {attempt}/{MAX_RETRIES-1} for {message_id}", flush=True)
+                print(f"{worker_id}: retry {attempt}/{MAX_RETRIES-1} for {message_id}", flush=True)
 
     ch.basic_consume(queue=queue, on_message_callback=callback, auto_ack=False)
     try:
