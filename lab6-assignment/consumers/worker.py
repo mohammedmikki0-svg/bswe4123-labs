@@ -50,7 +50,7 @@ def notifier_effect(event, worker_id):
                    (worker_id, event["message_id"]))
 
 
-def timetable_effect(event):
+def timetable_effect(event, worker_id):
     data = event["data"]
     path = ROOT / "timetable.json"
     import tempfile
@@ -112,7 +112,7 @@ def run(worker):
                     raise RuntimeError("injected notifier failure")
                 notifier_effect(event, worker_id)
             else:
-                timetable_effect(event)
+                timetable_effect(event, worker_id)
             channel.basic_ack(method.delivery_tag)
             print(f"{worker_id}: processed {message_id}", flush=True)
         except Exception as exc:
