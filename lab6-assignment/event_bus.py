@@ -26,20 +26,21 @@ def declare_topology(ch):
     ch.exchange_declare(DLX_EXCHANGE, exchange_type="direct", durable=True)
     for worker in WORKERS:
         main_q = f"exams.{worker}"
-        retry_q = f"exams.{worker}.retry"
         dlq = f"exams.{worker}.dlq"
         ch.queue_declare(main_q, durable=True)
         ch.queue_bind(main_q, EVENT_EXCHANGE, routing_key="exam.scheduled")
-        # Retry queue expires messages and routes them only to this worker's main queue.
-        ch.queue_declare(
-            retry_q, durable=True,
-            arguments={
-                "x-message-ttl": 5000,
-                "x-dead-letter-exchange": RETRY_EXCHANGE,
-                "x-dead-letter-routing-key": f"{worker}.main",
-            },
-        )
-        ch.queue_bind(retry_q, RETRY_EXCHANGE, routing_key=f"{worker}.retry")
+        # Exponential retry delays: 2 seconds, then 4 seconds.
+        for attempt, delay_ms in ((1, 2000), (2, 4000)):
+            retry_q = f"exams.{worker}.retry.{attempt}"
+            ch.queue_declare(
+                retry_q, durable=True,
+                arguments={
+                    "x-message-ttl": delay_ms,
+                    "x-dead-letter-exchange": RETRY_EXCHANGE,
+                    "x-dead-letter-routing-key": f"{worker}.main",
+                },
+            )
+            ch.queue_bind(retry_q, RETRY_EXCHANGE, routing_key=f"{worker}.retry.{attempt}")
         ch.queue_bind(main_q, RETRY_EXCHANGE, routing_key=f"{worker}.main")
         ch.queue_declare(dlq, durable=True)
         ch.queue_bind(dlq, DLX_EXCHANGE, routing_key=worker)
