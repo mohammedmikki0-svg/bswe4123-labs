@@ -120,7 +120,7 @@ Fill in the table with observed results only:
 To count the outbox records and processed IDs, open Python from the repository root:
 
 ```powershell
-python -c "import sqlite3; c=sqlite3.connect('lab6-assignment/worker_state.sqlite3'); print('outbox:',c.execute('select count(*) from outbox').fetchone()[0]); print('processed:',c.execute('select worker,count(*) from processed group by worker').fetchall())"
+python -c "import sqlite3; c=sqlite3.connect('lab6-assignment/worker_state.sqlite3'); print('outbox by notifier:',c.execute('select worker_id,count(*) from outbox group by worker_id').fetchall()); print('processed:',c.execute('select worker,count(*) from processed group by worker').fetchall())"
 ```
 
 Check timetable entry counts:
