@@ -23,6 +23,9 @@ def init_db():
         db.execute("""CREATE TABLE IF NOT EXISTS outbox (
             id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT UNIQUE, worker_id TEXT,
             recipient TEXT, subject TEXT, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        db.execute("""CREATE TABLE IF NOT EXISTS retries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, worker_id TEXT, message_id TEXT,
+            attempt INTEGER, reason TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
 
 def already_processed(worker_id, message_id):
@@ -38,17 +41,40 @@ def mark_processed(worker, message_id):
 
 
 def notifier_effect(event, worker_id):
+    """Write one JSONL outbox line, protected by SQLite's write lock and unique ID."""
     data = event["data"]
-    # A single SQLite transaction makes outbox insertion and deduplication atomic.
-    with sqlite3.connect(DB_PATH) as db:
-        db.execute("INSERT OR IGNORE INTO outbox(message_id,worker_id,recipient,subject,body) VALUES(?,?,?,?,?)",
-                   (event["message_id"], worker_id, "student@example.edu",
-                    f"Exam scheduled: {data['exam_id']}",
-                    f"{data['course_code']} on {data['day']} at {data['start_hour']}:00 "
-                    f"in room {data['room']['id']}"))
+    outbox_path = ROOT / "outbox.jsonl"
+    line = json.dumps({
+        "message_id": event["message_id"],
+        "worker_id": worker_id,
+        "recipient": "students-of-course",
+        "subject": f"Exam scheduled: {data['exam_id']}",
+        "body": (f"{data['course_code']} on {data['day']} at "
+                 f"{data['start_hour']}:00 in room {data['room']['id']}"),
+    }, ensure_ascii=False)
+    with sqlite3.connect(DB_PATH, timeout=30) as db:
+        db.execute("BEGIN IMMEDIATE")
+        existing = db.execute("SELECT 1 FROM outbox WHERE message_id=?",
+                              (event["message_id"],)).fetchone()
+        if existing:
+            return
+        already_written = False
+        if outbox_path.exists():
+            with outbox_path.open("r", encoding="utf-8") as fp:
+                already_written = any(
+                    json.loads(row).get("message_id") == event["message_id"]
+                    for row in fp if row.strip()
+                )
+        if not already_written:
+            with outbox_path.open("a", encoding="utf-8") as fp:
+                fp.write(line + "\\n")
+                fp.flush()
+                os.fsync(fp.fileno())
+        db.execute("INSERT INTO outbox(message_id,worker_id,recipient,subject,body) VALUES(?,?,?,?,?)",
+                   (event["message_id"], worker_id, "students-of-course",
+                    f"Exam scheduled: {data['exam_id']}", line))
         db.execute("INSERT OR IGNORE INTO processed(worker,message_id) VALUES(?,?)",
                    (worker_id, event["message_id"]))
-
 
 def timetable_effect(event, worker_id):
     data = event["data"]
@@ -85,7 +111,7 @@ def run(worker):
     ch.confirm_delivery()
     queue = f"exams.{worker}"
     ch.basic_qos(prefetch_count=1)
-    print(f"{worker} consuming {queue}; Ctrl+C to stop", flush=True)
+    print(f"{worker_id} consuming {queue}; Ctrl+C to stop", flush=True)
 
     def callback(channel, method, properties, body):
         try:
@@ -119,6 +145,9 @@ def run(worker):
         except Exception as exc:
             headers = properties.headers or {}
             attempt = int(headers.get("x-lab-retry", 0)) + 1
+            with sqlite3.connect(DB_PATH) as db:
+                db.execute("INSERT INTO retries(worker_id,message_id,attempt,reason) VALUES(?,?,?,?)",
+                           (worker_id, message_id, attempt, str(exc)))
             if attempt >= MAX_RETRIES:
                 channel.basic_publish(DLX_EXCHANGE, worker, body,
                     pika.BasicProperties(delivery_mode=2, content_type="application/json",
