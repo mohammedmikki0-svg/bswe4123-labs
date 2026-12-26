@@ -11,9 +11,9 @@ This folder extends the existing Lab 5 Exam Scheduler and Room Booking Service. 
 ## Files
 
 - `event_bus.py`: durable topic exchange, durable consumer queues, worker-specific retry queues and DLQs, persistent event publisher.
-- `consumers/worker.py`: shared manual-ack consumer implementation for Notifier and Timetable.
+- `consumers/notifier.py` and `consumers/timetable.py`: separate consumer entry points; `worker.py` contains their shared reliable processing loop.
 - `requirements.txt`: RabbitMQ client dependency.
-- `data/` and runtime SQLite/JSON files are generated locally and ignored by Git.
+- `outbox.jsonl`, `timetable.json`, `worker_state.sqlite3`, and logs are generated locally and ignored by Git.
 
 ## 1. Start RabbitMQ
 
@@ -100,7 +100,7 @@ Use a fresh Lab 5 service process for a clean run. Do not run the single-exam ex
 
 ## 6. Evidence and experiment record
 
-Run at least 30 exams. During the run, stop one Notifier process with Ctrl+C and leave the other running. Record actual console output and inspect the generated `timetable.json` and `worker_state.sqlite3`.
+Run at least 30 exams. During the run, stop one Notifier process with Ctrl+C and leave the other running. Record actual console output and inspect the generated `outbox.jsonl`, `timetable.json`, and `worker_state.sqlite3`.
 
 Fill in the table with observed results only:
 
@@ -114,24 +114,25 @@ Fill in the table with observed results only:
 | Timetable entries | [fill after run] |
 | Duplicate timetable message IDs | [must be 0; verify] |
 
-To count the outbox records and processed IDs, open Python from the repository root:
+To count emails per worker and retries, open Python from the repository root:
 
 ```powershell
-python -c "import sqlite3; c=sqlite3.connect('lab6-assignment/worker_state.sqlite3'); print('outbox by notifier:',c.execute('select worker_id,count(*) from outbox group by worker_id').fetchall()); print('processed:',c.execute('select worker,count(*) from processed group by worker').fetchall())"
+python -c "import sqlite3; c=sqlite3.connect('lab6-assignment/worker_state.sqlite3'); print('emails by notifier:',c.execute('select worker_id,count(*) from outbox group by worker_id').fetchall()); print('retry attempts:',c.execute('select worker_id,count(*) from retries group by worker_id').fetchall()); print('retry details:',c.execute('select worker_id,message_id,attempt,reason from retries').fetchall()); print('processed:',c.execute('select worker,count(*) from processed group by worker').fetchall())"
 ```
 
-Check timetable entry counts:
+Check the JSONL outbox and timetable counts:
 
 ```powershell
-python -c "import json; d=json.load(open('lab6-assignment/timetable.json',encoding='utf-8')); x=[e for day in d.values() for e in day]; ids=[e['message_id'] for e in x]; print('entries:',len(x),'unique IDs:',len(set(ids)))"
+python -c "import json; d=json.load(open('lab6-assignment/timetable.json',encoding='utf-8')); x=[e for day in d.values() for e in day]; ids=[e['message_id'] for e in x]; print('timetable entries:',len(x),'unique IDs:',len(set(ids))); o=[json.loads(line) for line in open('lab6-assignment/outbox.jsonl',encoding='utf-8') if line.strip()]; print('outbox lines:',len(o),'unique IDs:',len({e['message_id'] for e in o}))"
 ```
 
-Do not commit generated `.log`, `.sqlite3`, or runtime JSON files. Include real retry/DLQ console excerpts in your submitted report after the experiment.
+Count dead-letter messages with `docker exec lab6-rabbitmq rabbitmqctl list_queues name messages` and read `exams.notifier.dlq` / `exams.timetable.dlq`. Do not commit generated `.log`, `.sqlite3`, `.jsonl`, or runtime JSON files. Include real retry/DLQ console excerpts in your submitted report after the experiment.
 
 ## Reliability notes
 
 - Publisher uses persistent messages and publisher confirms.
 - Consumers use manual ACK and acknowledge only after the effect or durable retry/DLQ publication succeeds.
+- Notifier writes one JSON line per unique event to `outbox.jsonl`; SQLite serializes concurrent notifier writes and keeps an idempotency record.
 - Each worker has its own retry route and DLQ.
 - `message_id` deduplication prevents repeated effects. Notifier outbox insertion and deduplication share one SQLite transaction; Timetable writes via atomic file replacement and checks message IDs before appending.
 - This is a teaching prototype. The best-effort publisher can lose an event if RabbitMQ fails after the booking succeeds; a transactional outbox is the production solution.
