@@ -5,3 +5,4 @@ __pycache__/
 timetable.json
 *.tmp
 .env
+outbox.jsonl
