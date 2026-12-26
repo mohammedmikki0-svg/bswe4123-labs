@@ -64,7 +64,7 @@ Run from repository root:
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path .\lab6-assignment).Path
- $env:WORKER_ID="notifier-1"
+$env:WORKER_ID="notifier-1"
 python .\lab6-assignment\consumers\worker.py notifier
 ```
 
