@@ -67,7 +67,7 @@ def notifier_effect(event, worker_id):
                 )
         if not already_written:
             with outbox_path.open("a", encoding="utf-8") as fp:
-                fp.write(line + "\\n")
+                fp.write(line + "\n")
                 fp.flush()
                 os.fsync(fp.fileno())
         db.execute("INSERT INTO outbox(message_id,worker_id,recipient,subject,body) VALUES(?,?,?,?,?)",
@@ -117,8 +117,16 @@ def run(worker):
         try:
             event = json.loads(body)
             message_id = event.get("message_id")
-            if (event.get("event_type") != "exam.scheduled" or not message_id
-                    or not isinstance(event.get("data"), dict)):
+            data = event.get("data")
+            required = {"exam_id", "course_code", "day", "start_hour",
+                        "end_hour", "students", "room", "booking_id"}
+            if (not isinstance(event, dict)
+                    or event.get("event_type") != "exam.scheduled"
+                    or not isinstance(message_id, str) or not message_id
+                    or not isinstance(data, dict)
+                    or not required.issubset(data)
+                    or not isinstance(data.get("room"), dict)
+                    or not data["room"].get("id")):
                 raise ValueError("malformed event")
         except Exception as exc:
             channel.basic_publish(DLX_EXCHANGE, worker, body,
