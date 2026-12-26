@@ -21,7 +21,7 @@ def init_db():
             worker TEXT NOT NULL, message_id TEXT NOT NULL,
             PRIMARY KEY(worker, message_id))""")
         db.execute("""CREATE TABLE IF NOT EXISTS outbox (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT UNIQUE,
+            id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT UNIQUE, worker_id TEXT,
             recipient TEXT, subject TEXT, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
 
 
@@ -41,8 +41,8 @@ def notifier_effect(event, worker_id):
     data = event["data"]
     # A single SQLite transaction makes outbox insertion and deduplication atomic.
     with sqlite3.connect(DB_PATH) as db:
-        db.execute("INSERT OR IGNORE INTO outbox(message_id,recipient,subject,body) VALUES(?,?,?,?)",
-                   (event["message_id"], "student@example.edu",
+        db.execute("INSERT OR IGNORE INTO outbox(message_id,worker_id,recipient,subject,body) VALUES(?,?,?,?,?)",
+                   (event["message_id"], worker_id, "student@example.edu",
                     f"Exam scheduled: {data['exam_id']}",
                     f"{data['course_code']} on {data['day']} at {data['start_hour']}:00 "
                     f"in room {data['room']['id']}"))
