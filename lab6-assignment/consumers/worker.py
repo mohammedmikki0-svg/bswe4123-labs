@@ -82,6 +82,7 @@ def run(worker):
     conn = connection()
     ch = conn.channel()
     declare_topology(ch)
+    ch.confirm_delivery()
     queue = f"exams.{worker}"
     ch.basic_qos(prefetch_count=1)
     print(f"{worker} consuming {queue}; Ctrl+C to stop", flush=True)
