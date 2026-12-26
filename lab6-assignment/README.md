@@ -64,6 +64,7 @@ Run from repository root:
 
 ```powershell
 $env:PYTHONPATH = (Resolve-Path .\lab6-assignment).Path
+ $env:WORKER_ID="notifier-1"
 python .\lab6-assignment\consumers\worker.py notifier
 ```
 
@@ -85,7 +86,7 @@ To inject approximately 30% Notifier processing failures, set this in both Notif
 $env:NOTIFIER_FAIL_RATE="0.30"
 ```
 
-The retry queue waits five seconds before returning the message to its original worker queue. Retry metadata is carried in message headers. After three failed processing attempts, the event is routed to that worker's DLQ. Malformed messages go directly to the DLQ.
+The retry queues apply exponential delays of two seconds and then four seconds before returning a message to its original worker queue. Retry metadata is carried in message headers. After three failed processing attempts, the event is routed to that worker's DLQ. Malformed messages go directly to the DLQ.
 
 ## 5. Run the Lab 5 scheduler and client
 
