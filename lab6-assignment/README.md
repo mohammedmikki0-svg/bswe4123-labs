@@ -30,33 +30,30 @@ python -m pip install -r requirements.txt
 python -m pip install -r lab6-assignment/requirements.txt
 ```
 
-## 3. Connect the Lab 5 scheduler to the event publisher
+## 3. Start the integrated Lab 6 Exam Scheduler
 
-In `lab5-assignment/exam_scheduler.py`, add this import:
+The file `lab6-assignment/exam_scheduler.py` is based on the existing Lab 5 scheduler and adds event publishing after a successful room booking. The original `lab5-assignment/exam_scheduler.py` is left unchanged.
 
-```python
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lab6-assignment"))
-from event_bus import publish_exam_scheduled
+Start the Room Booking Service from a separate terminal:
+
+```powershell
+cd lab5-assignment
+$env:ROOM_DELAY="0"
+$env:ROOM_FAIL_RATE="0"
+python -m uvicorn room_service:app --port 8001 --no-access-log
 ```
 
-Then, inside `create_exam`, immediately after `result = _schedule_exam(exam)` and before saving the idempotency reply, add:
+Start the integrated Exam Scheduler from another terminal, from the repository root:
 
-```python
-try:
-    message_id = publish_exam_scheduled(result)
-    log.info("exam.scheduled published", extra={"fields": {
-        "exam_id": result["exam_id"], "message_id": message_id
-    }})
-except Exception as exc:
-    # The booking remains successful if RabbitMQ is unavailable.
-    log.error("event publish failed; booking retained", extra={"fields": {
-        "exam_id": result["exam_id"], "reason": str(exc)
-    }})
+```powershell
+cd lab6-assignment
+$env:ROOM_SERVICE_URL="http://127.0.0.1:8001"
+$env:ROOM_TIMEOUT="1"
+$env:ROOM_MAX_RETRIES="3"
+python -m uvicorn exam_scheduler:app --port 8002 --no-access-log
 ```
 
-This preserves the Lab 5 booking response even when the broker is down. For production-grade atomicity, replace this best-effort publish with a transactional outbox in the scheduler's database.
+When `POST /exams` successfully books a room, the scheduler publishes a persistent `exam.scheduled` event with a unique `message_id`. If RabbitMQ is unavailable, the booking still returns successfully and the scheduler logs the publishing failure.
 
 ## 4. Start consumers (three terminals)
 
@@ -91,7 +88,7 @@ The retry queues apply exponential delays of two seconds and then four seconds b
 
 ## 5. Run the Lab 5 scheduler and client
 
-Start the Lab 5 Room Booking Service and Exam Scheduler exactly as described in `lab5-assignment/README.md`. Start the Lab 5 client with its existing environment variables, then schedule the provided 30-exam batch:
+Keep the integrated Lab 6 Exam Scheduler running from the previous step. In a third terminal, run the Lab 5 client with its existing environment variables, then schedule the provided 30-exam batch:
 
 ```powershell
 cd lab5-assignment
