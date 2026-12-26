@@ -16,7 +16,7 @@ WORKERS = ("notifier", "timetable")
 def connection():
     params = pika.URLParameters(AMQP_URL)
     params.heartbeat = 30
-    params blocked_connection_timeout = 10
+    params.blocked_connection_timeout = 10
     return pika.BlockingConnection(params)
 
 
