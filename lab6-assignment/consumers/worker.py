@@ -1,0 +1,147 @@
+"""Shared reliable worker loop. Each worker owns its retry and DLQ queues."""
+import json
+import os
+import random
+import sqlite3
+import time
+from pathlib import Path
+
+import pika
+
+from event_bus import AMQP_URL, declare_topology, connection, RETRY_EXCHANGE, DLX_EXCHANGE
+
+ROOT = Path(__file__).resolve().parents[1]
+DB_PATH = ROOT / "worker_state.sqlite3"
+MAX_RETRIES = 3
+
+
+def init_db():
+    with sqlite3.connect(DB_PATH) as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS processed (
+            worker TEXT NOT NULL, message_id TEXT NOT NULL,
+            PRIMARY KEY(worker, message_id))""")
+        db.execute("""CREATE TABLE IF NOT EXISTS outbox (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT UNIQUE, worker_id TEXT,
+            recipient TEXT, subject TEXT, body TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+
+
+def already_processed(worker_id, message_id):
+    with sqlite3.connect(DB_PATH) as db:
+        return db.execute("SELECT 1 FROM processed WHERE worker=? AND message_id=?",
+                          (worker_id, message_id)).fetchone() is not None
+
+
+def mark_processed(worker, message_id):
+    with sqlite3.connect(DB_PATH) as db:
+        db.execute("INSERT OR IGNORE INTO processed(worker,message_id) VALUES(?,?)",
+                   (worker, message_id))
+
+
+def notifier_effect(event, worker_id):
+    data = event["data"]
+    # A single SQLite transaction makes outbox insertion and deduplication atomic.
+    with sqlite3.connect(DB_PATH) as db:
+        db.execute("INSERT OR IGNORE INTO outbox(message_id,worker_id,recipient,subject,body) VALUES(?,?,?,?,?)",
+                   (event["message_id"], worker_id, "student@example.edu",
+                    f"Exam scheduled: {data['exam_id']}",
+                    f"{data['course_code']} on {data['day']} at {data['start_hour']}:00 "
+                    f"in room {data['room']['id']}"))
+        db.execute("INSERT OR IGNORE INTO processed(worker,message_id) VALUES(?,?)",
+                   (worker_id, event["message_id"]))
+
+
+def timetable_effect(event, worker_id):
+    data = event["data"]
+    path = ROOT / "timetable.json"
+    import tempfile
+    import os
+    # Atomic replace prevents partially-written JSON after a crash.
+    records = {}
+    if path.exists():
+        records = json.loads(path.read_text(encoding="utf-8"))
+    day_items = records.setdefault(data["day"], [])
+    if not any(x["message_id"] == event["message_id"] for x in day_items):
+        day_items.append({"message_id": event["message_id"], **data})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix="timetable-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fp:
+            json.dump(records, fp, indent=2, ensure_ascii=False)
+            fp.flush()
+            os.fsync(fp.fileno())
+        os.replace(temp_name, path)
+    finally:
+        if os.path.exists(temp_name):
+            os.unlink(temp_name)
+    mark_processed(worker_id, event["message_id"])
+
+
+def run(worker):
+    init_db()
+    worker_id = os.getenv('WORKER_ID', worker)
+    conn = connection()
+    ch = conn.channel()
+    declare_topology(ch)
+    ch.confirm_delivery()
+    queue = f"exams.{worker}"
+    ch.basic_qos(prefetch_count=1)
+    print(f"{worker} consuming {queue}; Ctrl+C to stop", flush=True)
+
+    def callback(channel, method, properties, body):
+        try:
+            event = json.loads(body)
+            message_id = event.get("message_id")
+            if (event.get("event_type") != "exam.scheduled" or not message_id
+                    or not isinstance(event.get("data"), dict)):
+                raise ValueError("malformed event")
+        except Exception as exc:
+            channel.basic_publish(DLX_EXCHANGE, worker, body,
+                pika.BasicProperties(delivery_mode=2, content_type="application/json",
+                                     headers={"reason": f"malformed: {exc}"}))
+            channel.basic_ack(method.delivery_tag)
+            return
+
+        if already_processed(worker_id, message_id):
+            channel.basic_ack(method.delivery_tag)
+            print(f"{worker_id}: duplicate ignored {message_id}", flush=True)
+            return
+
+        try:
+            if worker == "notifier":
+                # Controlled failure injection for the required 30% experiment.
+                if random.random() < float(os.getenv("NOTIFIER_FAIL_RATE", "0")):
+                    raise RuntimeError("injected notifier failure")
+                notifier_effect(event, worker_id)
+            else:
+                timetable_effect(event, worker_id)
+            channel.basic_ack(method.delivery_tag)
+            print(f"{worker_id}: processed {message_id}", flush=True)
+        except Exception as exc:
+            headers = properties.headers or {}
+            attempt = int(headers.get("x-lab-retry", 0)) + 1
+            if attempt >= MAX_RETRIES:
+                channel.basic_publish(DLX_EXCHANGE, worker, body,
+                    pika.BasicProperties(delivery_mode=2, content_type="application/json",
+                                         headers={"reason": str(exc), "x-lab-retry": attempt}))
+                channel.basic_ack(method.delivery_tag)
+                print(f"{worker_id}: sent to DLQ {message_id}", flush=True)
+            else:
+                # Publish to a worker-specific TTL queue, then ACK original only after publish.
+                channel.basic_publish(RETRY_EXCHANGE, f"{worker}.retry.{attempt}", body,
+                    pika.BasicProperties(delivery_mode=2, content_type="application/json",
+                                         headers={"x-lab-retry": attempt, "last-error": str(exc)}))
+                channel.basic_ack(method.delivery_tag)
+                print(f"{worker_id}: retry {attempt}/{MAX_RETRIES-1} for {message_id}", flush=True)
+
+    ch.basic_consume(queue=queue, on_message_callback=callback, auto_ack=False)
+    try:
+        ch.start_consuming()
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument("worker", choices=("notifier", "timetable"))
+    run(parser.parse_args().worker)
