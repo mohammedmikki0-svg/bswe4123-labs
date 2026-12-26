@@ -126,7 +126,7 @@ def run(worker):
                 print(f"{worker_id}: sent to DLQ {message_id}", flush=True)
             else:
                 # Publish to a worker-specific TTL queue, then ACK original only after publish.
-                channel.basic_publish(RETRY_EXCHANGE, f"{worker}.retry", body,
+                channel.basic_publish(RETRY_EXCHANGE, f"{worker}.retry.{attempt}", body,
                     pika.BasicProperties(delivery_mode=2, content_type="application/json",
                                          headers={"x-lab-retry": attempt, "last-error": str(exc)}))
                 channel.basic_ack(method.delivery_tag)
