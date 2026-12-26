@@ -28,7 +28,7 @@ def init_db():
 def already_processed(worker_id, message_id):
     with sqlite3.connect(DB_PATH) as db:
         return db.execute("SELECT 1 FROM processed WHERE worker=? AND message_id=?",
-                          (worker, message_id)).fetchone() is not None
+                          (worker_id, message_id)).fetchone() is not None
 
 
 def mark_processed(worker, message_id):
@@ -100,7 +100,7 @@ def run(worker):
             channel.basic_ack(method.delivery_tag)
             return
 
-        if already_processed(worker, message_id):
+        if already_processed(worker_id, message_id):
             channel.basic_ack(method.delivery_tag)
             print(f"{worker_id}: duplicate ignored {message_id}", flush=True)
             return
