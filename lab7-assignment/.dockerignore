@@ -1,0 +1,6 @@
+*
+!requirements.txt
+!*.py
+!exams.csv
+!consumers/
+!consumers/*.py
