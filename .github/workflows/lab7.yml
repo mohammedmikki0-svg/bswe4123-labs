@@ -1,0 +1,32 @@
+name: Lab 7 results
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/lab7.yml"]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: lab7-assignment
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run experiments
+        shell: pwsh
+        run: |
+          (Get-Content collect.ps1) -replace 'curl\.exe','curl' | Set-Content /tmp/collect.ps1
+          Copy-Item /tmp/collect.ps1 ./collect-ci.ps1
+          ./collect-ci.ps1
+          Add-Content README.md "`nThese results were produced on a GitHub Actions runner."
+      - name: Show logs if it failed
+        if: failure()
+        run: docker compose logs
+      - name: Save README
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add README.md
+          git commit -m "Lab 7: add measured results"
+          git push
