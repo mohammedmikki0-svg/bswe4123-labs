@@ -1,0 +1,67 @@
+# Start: docker compose up --build -d     Stop: docker compose down
+x-app: &app
+  build: .
+  image: exam-system:lab7
+  env_file: .env
+  restart: unless-stopped
+
+x-probe: &probe
+  interval: 5s
+  timeout: 3s
+  retries: 3
+  start_period: 5s
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    env_file: .env
+    ports:
+      - "15672:15672"          # management page only
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+
+  rooms:                        # not published: reached by name only
+    <<: *app
+    command: uvicorn room_service:app --host 0.0.0.0 --port 8001 --no-access-log
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8001/health/ready', timeout=2)"]
+
+  scheduler:
+    <<: *app
+    command: uvicorn exam_scheduler:app --host 0.0.0.0 --port 8002 --no-access-log
+    ports:
+      - "8002:8002"
+    depends_on:
+      rooms:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8002/health/ready', timeout=2)"]
+
+  notifier:
+    <<: *app
+    command: python consumers/notifier.py
+    volumes:
+      - data:/data              # shared by all copies, so duplicates are detected
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+  timetable:
+    <<: *app
+    command: python consumers/timetable.py
+    volumes:
+      - data:/data
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
+volumes:
+  data:
