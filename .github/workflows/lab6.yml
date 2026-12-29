@@ -1,0 +1,108 @@
+name: Lab 6 results
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/lab6.yml"]
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    services:
+      rabbitmq:
+        image: rabbitmq:3-management
+        ports: ["5672:5672"]
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 10s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt -r lab6-assignment/requirements.txt
+      - name: Run experiment
+        run: |
+          cat > /tmp/run.py <<'PY'
+          import json, os, re, sqlite3, subprocess, sys, time
+          from datetime import datetime, timezone
+          from pathlib import Path
+          import pika
+
+          root = Path.cwd(); l5 = root / "lab5-assignment"; l6 = root / "lab6-assignment"
+          env = dict(os.environ, PYTHONPATH=str(l6), PYTHONUNBUFFERED="1",
+                     ROOM_SERVICE_URL="http://127.0.0.1:8001", ROOM_TIMEOUT="1", ROOM_MAX_RETRIES="3",
+                     EXAMS_ROOM_URL="http://127.0.0.1:8001", EXAMS_SCHEDULER_URL="http://127.0.0.1:8002",
+                     EXAMS_TIMEOUT="10", EXAMS_LOG_FILE="/tmp/client.log")
+          procs = []
+          def start(name, args, cwd, **extra):
+              p = subprocess.Popen([sys.executable, *args], cwd=cwd, env=dict(env, **extra),
+                                   stdout=open(f"/tmp/{name}.log", "w"), stderr=subprocess.STDOUT)
+              procs.append(p); return p
+          try:
+              web = ["--no-access-log"]
+              start("rooms", ["-m", "uvicorn", "room_service:app", "--port", "8001", *web], l5)
+              start("scheduler", ["-m", "uvicorn", "exam_scheduler:app", "--port", "8002", *web], l6)
+              n1 = start("n1", ["consumers/worker.py", "notifier"], l6, WORKER_ID="notifier-1", NOTIFIER_FAIL_RATE="0.30")
+              start("n2", ["consumers/worker.py", "notifier"], l6, WORKER_ID="notifier-2", NOTIFIER_FAIL_RATE="0.30")
+              start("timetable", ["consumers/worker.py", "timetable"], l6)
+              time.sleep(6)
+              subprocess.run([sys.executable, "prepare_rooms.py"], cwd=l5, env=env, check=True)
+              client = subprocess.Popen([sys.executable, "-u", "exams.py", "schedule-batch", "exams.csv"],
+                                        cwd=l5, env=env, stdout=subprocess.PIPE, text=True)
+              out, seen, stopped_at = [], 0, None
+              for line in client.stdout:
+                  out.append(line.rstrip()); print(line, end="")
+                  if line.startswith("["):
+                      seen += 1
+                      if seen == 15:                      # stop one Notifier during the run
+                          n1.terminate(); n1.wait(); stopped_at = seen
+              client.wait()
+              time.sleep(30)                              # let the delayed retries finish
+
+              db = sqlite3.connect(l6 / "worker_state.sqlite3")
+              by = dict(db.execute("select worker_id,count(*) from outbox group by worker_id"))
+              retries = db.execute("select count(*) from retries").fetchone()[0]
+              params = pika.URLParameters("amqp://guest:guest@localhost:5672/%2F")
+              conn = pika.BlockingConnection(params); ch = conn.channel()
+              count = lambda q: ch.queue_declare(q, passive=True).method.message_count
+              dlq, ttdlq, left = count("exams.notifier.dlq"), count("exams.timetable.dlq"), count("exams.notifier")
+              conn.close()
+              items = [e for day in json.loads((l6 / "timetable.json").read_text()).values() for e in day]
+              dups = len(items) - len({e["message_id"] for e in items})
+              submitted = sum(1 for x in out if x.startswith("["))
+              assert submitted == 30 and left == 0, (submitted, left)
+
+              readme = l6 / "README.md"; text = readme.read_text(encoding="utf-8")
+              values = {"Exams submitted": submitted,
+                        "Notifier worker 1 processed": f"{by.get('notifier-1', 0)} (stopped after exam {stopped_at})",
+                        "Notifier worker 2 processed": by.get("notifier-2", 0),
+                        "Notifier retries": retries, "Notifier DLQ messages": dlq,
+                        "Timetable entries": len(items), "Duplicate timetable message IDs": dups}
+              for key, val in values.items():
+                  text, n = re.subn(rf"\| {re.escape(key)} \|[^\n]*", f"| {key} | {val} |", text)
+                  assert n == 1, key
+              excerpt = [x for f in ("n1", "n2") for x in Path(f"/tmp/{f}.log").read_text().splitlines()
+                         if "retry" in x or "DLQ" in x][:15]
+              batch = next((x for x in out if x.startswith("Batch counts")), "")
+              text += (f"\n## Recorded run ({datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC)\n\n"
+                       f"Run automatically {'on a GitHub Actions runner' if os.getenv('GITHUB_ACTIONS') else 'on a Linux machine'}, "
+                       "with AI assistance. 30% Notifier failure injection; notifier-1 was stopped during the batch.\n\n"
+                       f"`{batch}`\n\nTimetable DLQ messages: {ttdlq}\n\n```text\n" + "\n".join(excerpt) + "\n```\n")
+              readme.write_text(text, encoding="utf-8")
+              print(values)
+          finally:
+              for p in procs:
+                  p.terminate()
+          PY
+          python /tmp/run.py
+      - name: Show logs if it failed
+        if: failure()
+        run: tail -n 40 /tmp/*.log
+      - name: Save README
+        run: |
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add lab6-assignment/README.md
+          git commit -m "Lab 6: add recorded experiment results"
+          git push
