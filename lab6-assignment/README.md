@@ -106,13 +106,13 @@ Fill in the table with observed results only:
 
 | Measurement | Actual result |
 |---|---:|
-| Exams submitted | [fill after run] |
-| Notifier worker 1 processed | [fill after run] |
-| Notifier worker 2 processed | [fill after run] |
-| Notifier retries | [fill after run] |
-| Notifier DLQ messages | [fill after run] |
-| Timetable entries | [fill after run] |
-| Duplicate timetable message IDs | [must be 0; verify] |
+| Exams submitted | 30 |
+| Notifier worker 1 processed | 5 (stopped after exam 15) |
+| Notifier worker 2 processed | 23 |
+| Notifier retries | 20 |
+| Notifier DLQ messages | 2 |
+| Timetable entries | 30 |
+| Duplicate timetable message IDs | 0 |
 
 To count emails per worker and retries, open Python from the repository root:
 
@@ -136,3 +136,29 @@ Count dead-letter messages with `docker exec lab6-rabbitmq rabbitmqctl list_queu
 - Each worker has its own retry route and DLQ.
 - `message_id` deduplication prevents repeated effects. Notifier outbox insertion and deduplication share one SQLite transaction; Timetable writes via atomic file replacement and checks message IDs before appending.
 - This is a teaching prototype. The best-effort publisher can lose an event if RabbitMQ fails after the booking succeeds; a transactional outbox is the production solution.
+
+## Recorded run (2026-12-29 09:43 UTC)
+
+Run automatically on a GitHub Actions runner, with AI assistance. 30% Notifier failure injection; notifier-1 was stopped during the batch.
+
+`Batch counts: {'new': 30, 'replayed': 0, 'rejected': 0, 'unknown': 0}`
+
+Timetable DLQ messages: 0
+
+```text
+notifier-1: retry 1/2 for 373a4f18-c004-4cbf-b44a-e3e9e1b212de
+notifier-1: retry 1/2 for 1d462f8e-678a-4c73-ad48-576bb675c0fd
+notifier-1: retry 1/2 for 5fbae9eb-eed9-4bae-93e3-e881c839d14b
+notifier-2: retry 1/2 for 886132bc-3b8e-4819-ab24-ba97f31c083a
+notifier-2: retry 1/2 for d1c48f69-aeb0-45b5-a7a7-bb0c2c0c24cb
+notifier-2: retry 1/2 for 393a868e-6222-4c26-bde4-566c0772a3fb
+notifier-2: retry 1/2 for 9340d746-89f4-41c2-8ab2-b23572bc2e82
+notifier-2: retry 1/2 for bb05c78d-3c01-492a-bdfc-d7079cb50ffb
+notifier-2: retry 1/2 for e6da4b52-41a9-42bb-8eb8-9171f4fad38f
+notifier-2: retry 1/2 for e49a3f7d-01f9-49a0-ac27-204e57a3055a
+notifier-2: retry 1/2 for 368c237e-021b-4554-9d1c-22933c9c5ee8
+notifier-2: retry 1/2 for d070620e-0229-4265-899f-3ad66ff655dc
+notifier-2: retry 2/2 for 373a4f18-c004-4cbf-b44a-e3e9e1b212de
+notifier-2: retry 2/2 for 1d462f8e-678a-4c73-ad48-576bb675c0fd
+notifier-2: retry 2/2 for 9340d746-89f4-41c2-8ab2-b23572bc2e82
+```
